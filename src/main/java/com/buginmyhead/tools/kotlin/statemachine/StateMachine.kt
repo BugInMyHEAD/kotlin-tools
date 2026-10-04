@@ -135,7 +135,11 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
      * The returned [Context] captures [state] at call time.
      * It is designed to have the same life as [state].
      */
-    fun obtainContext() = Context(this, state)
+    fun obtainContext() = Context(
+        this,
+        null,
+        state,
+    )
 
     /**
      * A parameter object that bundles a [state] with [pushEvent] and [pollEffect] delegates.
@@ -144,9 +148,13 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
      *  while reusing the same delegates.
      *
      * @throws IllegalArgumentException if [state] is not in the current [stateTree].
+     *
+     * @param S The type of the [state].
+     * @param L The type of the local side effect mapped by [S].
      */
     data class Context<S : TypeSafeBroker.Key<L>, L : Any>(
         private val stateMachine: StateMachine<*, *, *>,
+        private val parent: Context<*, *>?,
         val state: S
     ) {
 
@@ -164,8 +172,17 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
         /**
          * Creates a new [Context] with the given nested [state],
          *  reusing the same [pushEvent] and [pollEffect] delegates.
+         *
+         * @param T The type of the [state].
+         * @param M The type of the local side effect mapped by [T].
          */
-        fun <T : TypeSafeBroker.Key<M>, M : Any> with(state: T) = Context(stateMachine, state)
+        fun <T : TypeSafeBroker.Key<M>, M : Any> with(
+            state: T
+        ) = Context(
+            stateMachine,
+            this,
+            state
+        )
 
     }
 
