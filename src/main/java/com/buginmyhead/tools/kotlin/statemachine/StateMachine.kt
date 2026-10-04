@@ -3,7 +3,6 @@ package com.buginmyhead.tools.kotlin.statemachine
 import com.buginmyhead.tools.kotlin.graph.Graph.Companion.nodes
 import com.buginmyhead.tools.kotlin.graph.MutableGraph
 import com.buginmyhead.tools.kotlin.graph.Tree
-import com.buginmyhead.tools.kotlin.graph.Tree.Companion.ancestorsFrom
 import com.buginmyhead.tools.kotlin.graph.Tree.Companion.root
 import com.buginmyhead.tools.kotlin.graph.Tree.Companion.toTree
 import com.buginmyhead.tools.kotlin.statemachine.TypeSafeBroker.Companion.plusAssign
@@ -68,9 +67,6 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
         { it.fieldPropertyValues() + it.collectionPropertyValues() },
 ) {
 
-    /**
-     * To find the path of states from the sender to the root state when an event is pushed.
-     */
     private lateinit var stateTree: Tree<TypeSafeBroker.Key<*>, Unit>
 
     @Suppress("UNCHECKED_CAST")
@@ -92,24 +88,25 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
     private var stateToEffect = TypeSafeBroker()
 
     /**
-     * Pushes an [event] from the [sender] state to the state machine.
+     * Pushes an [event] from [states] to the state machine.
      *
      * Effects produced by this transition are accumulated into the internal broker
      *  via [TypeSafeBroker.plusAssign]. If the same [TypeSafeBroker.Key] produces an effect
      *  in two consecutive [pushEvent] calls before [pollEffect] is called,
      *  the earlier effect is overwritten by the later one.
      *
-     * @param sender A state node that must exist in the current [stateTree].
+     * @param states State nodes from the event sender to the root state. Every state must exist
+     *  in the current [stateTree].
      * @param event The event to push to the [transitionFunction].
-     * @throws IllegalArgumentException if [sender] is not in the current [stateTree].
+     * @throws IllegalArgumentException if a state is not in the current [stateTree].
      */
-    fun pushEvent(sender: TypeSafeBroker.Key<*>, event: Any) {
-        require(sender in stateTree.nodes) {
-            "The [sender] state does not exist in the current [stateTree].\n[sender]: $sender"
+    fun pushEvent(states: List<TypeSafeBroker.Key<*>>, event: Any) {
+        require(states.all { it in stateTree.nodes }) {
+            "A [states] state does not exist in the current [stateTree].\n[states]: $states"
         }
 
-        val transition =
-            transitionFunction.onEvent(stateTree.ancestorsFrom(sender).toList(), state, event)
+        val transition = transitionFunction.onEvent(states, state, event)
+
         state = transition.state
         globalEffect = transition.globalEffect
         stateToEffect += transition.stateToEffect
@@ -164,7 +161,11 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
             }
         }
 
-        fun pushEvent(event: Any) = stateMachine.pushEvent(state, event)
+        fun pushEvent(event: Any) =
+            stateMachine.pushEvent(
+                generateSequence(this, Context<*, *>::parent).map(Context<*, *>::state).toList(),
+                event,
+            )
 
         @Suppress("UNCHECKED_CAST")
         fun pollEffect(): L? = stateMachine.pollEffect(state)

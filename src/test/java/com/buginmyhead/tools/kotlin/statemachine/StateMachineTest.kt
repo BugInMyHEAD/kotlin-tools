@@ -15,11 +15,11 @@ internal class StateMachineTest : FreeSpec({
         val machine = StateMachine(a, transitionFunction)
 
         machine.state shouldBe a
-        machine.pushEvent(a, "event")
+        machine.pushEvent(listOf(a), "event")
         machine.state shouldBe b
     }
 
-    "pushEvent throws if sender is not in stateTree" {
+    "pushEvent throws if a state is not in stateTree" {
         val b = State()
         val a = State() // a is root and does not contain b
         val transitionFunction = TransitionFunction.WithScope<State, Unit> { states, root, event ->
@@ -28,7 +28,7 @@ internal class StateMachineTest : FreeSpec({
         val machine = StateMachine(a, transitionFunction)
 
         shouldThrow<IllegalArgumentException> {
-            machine.pushEvent(b, "event")
+            machine.pushEvent(listOf(b), "event")
         }
     }
 
@@ -44,7 +44,7 @@ internal class StateMachineTest : FreeSpec({
         }
         val machine = StateMachine(a, transitionFunction)
 
-        machine.pushEvent(c, Any())
+        machine.pushEvent(listOf(c, b, a), Any())
 
         statesCaptured shouldBe listOf(c, b, a)
     }
@@ -61,12 +61,12 @@ internal class StateMachineTest : FreeSpec({
         }
         val machine = StateMachine(a, transitionFunction)
 
-        machine.pushEvent(c, Any())
+        machine.pushEvent(listOf(c, b, a), Any())
 
         statesCaptured shouldBe listOf(c, b, a)
     }
 
-    "TransitionFunction onEvent receives states from sender to root" {
+    "TransitionFunction onEvent receives the provided states" {
         var statesCaptured: List<Any>? = null
 
         val c = State()
@@ -78,13 +78,13 @@ internal class StateMachineTest : FreeSpec({
         }
         val machine = StateMachine(a, transitionFunction)
 
-        machine.pushEvent(c, "event")
+        machine.pushEvent(listOf(c, b, a), "event")
         statesCaptured shouldBe listOf(c, b, a)
 
-        machine.pushEvent(b, "event")
+        machine.pushEvent(listOf(b, a), "event")
         statesCaptured shouldBe listOf(b, a)
 
-        machine.pushEvent(a, "event")
+        machine.pushEvent(listOf(a), "event")
         statesCaptured shouldBe listOf(a)
     }
 
@@ -99,7 +99,7 @@ internal class StateMachineTest : FreeSpec({
         }
         val machine = StateMachine(a, transitionFunction)
 
-        machine.pushEvent(b, 13)
+        machine.pushEvent(listOf(b, a), 13)
         machine.pollGlobalEffect() shouldBe 13
         machine.pollGlobalEffect() shouldBe null
         machine.pollEffect(b) shouldBe 13
@@ -107,7 +107,7 @@ internal class StateMachineTest : FreeSpec({
         machine.pollEffect(a) shouldBe 13
         machine.pollEffect(a) shouldBe null
 
-        machine.pushEvent(a, 17)
+        machine.pushEvent(listOf(a), 17)
         machine.pollGlobalEffect() shouldBe 17
         machine.pollGlobalEffect() shouldBe null
         machine.pollEffect(b) shouldBe null
@@ -148,6 +148,23 @@ internal class StateMachineTest : FreeSpec({
         machine.state shouldBe b
     }
 
+    "Context pushEvent derives states from linked contexts" {
+        var statesCaptured: List<Any>? = null
+
+        val c = State()
+        val b = State(child = c)
+        val a = State(child = b)
+        val transitionFunction = TransitionFunction.WithScope<State, Unit> { states, root, event ->
+            statesCaptured = states
+            transit(root, Unit)
+        }
+        val machine = StateMachine(a, transitionFunction)
+
+        machine.obtainContext().with(b).with(c).pushEvent(13)
+
+        statesCaptured shouldBe listOf(c, b, a)
+    }
+
     "Context pollEffect delegates to outer StateMachine pollEffect" {
         val state = State()
         val transitionFunction = TransitionFunction.WithScope<State, Unit> { states, root, event ->
@@ -156,7 +173,7 @@ internal class StateMachineTest : FreeSpec({
         }
         val machine = StateMachine(state, transitionFunction)
 
-        machine.pushEvent(state, 13)
+        machine.pushEvent(listOf(state), 13)
         val ctx = machine.obtainContext()
         ctx.pollEffect() shouldBe 13
         ctx.pollEffect() shouldBe null
