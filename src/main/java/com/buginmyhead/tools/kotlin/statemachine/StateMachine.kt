@@ -89,24 +89,24 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
     private var stateToEffect = TypeSafeBroker()
 
     /**
-     * Pushes an [event] from [states] to the state machine.
+     * Pushes an [event] from [contexts] to the state machine.
      *
      * Effects produced by this transition are accumulated into the internal broker
      *  via [TypeSafeBroker.plusAssign]. If the same [TypeSafeBroker.Key] produces an effect
      *  in two consecutive [pushEvent] calls before [pollEffect] is called,
      *  the earlier effect is overwritten by the later one.
      *
-     * @param states State nodes from the event sender to the root state. Every state must exist
+     * @param contexts Context nodes from the event sender to the root state. Every context's state must exist
      *  in the current [stateTree].
      * @param event The event to push to the [transitionFunction].
-     * @throws IllegalArgumentException if a state is not in the current [stateTree].
+     * @throws IllegalArgumentException if a context's state is not in the current [stateTree].
      */
-    fun pushEvent(states: List<TypeSafeBroker.Key<*>>, event: Any) {
-        require(states.all { it in stateTree.nodes }) {
-            "A [states] state does not exist in the current [stateTree].\n[states]: $states"
+    fun pushEvent(contexts: List<Context<*, *>>, event: Any) {
+        require(contexts.all { it.state in stateTree.nodes }) {
+            "A [contexts] state does not exist in the current [stateTree].\n[contexts]: $contexts"
         }
 
-        val transition = transitionFunction.onEvent(states, state, event)
+        val transition = transitionFunction.onEvent(contexts, state, event)
 
         state = transition.state
         globalEffect = transition.globalEffect
@@ -166,7 +166,7 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
 
         fun pushEvent(event: Any) =
             stateMachine.pushEvent(
-                generateSequence(this, Context<*, *>::parent).map(Context<*, *>::state).toList(),
+                generateSequence(this, Context<*, *>::parent).toList(),
                 event,
             )
 

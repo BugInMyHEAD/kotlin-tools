@@ -1,5 +1,7 @@
 package com.buginmyhead.tools.kotlin.statemachine
 
+import com.buginmyhead.tools.kotlin.statemachine.StateMachine.Context
+
 /**
  * A function that defines how the state machine transitions from one state to another
  *  in response to an event.
@@ -12,10 +14,10 @@ fun interface TransitionFunction<R : TypeSafeBroker.Key<*>, G : Any> {
     /**
      * Implementation is highly recommended to be pure.
      *
-     * @param states The list of states from the [event] sender state to the root state. It guarantees that
-     *  the first element is the [event] sender state and the last element is the [root] state.
+     * @param contexts The list of contexts from the [event] sender context to the root context. It guarantees that
+     *  the first element is the [event] sender context and the last element is the [root] context.
      */
-    fun onEvent(states: List<TypeSafeBroker.Key<*>>, root: R, event: Any): Transition<R, G>
+    fun onEvent(contexts: List<Context<*, *>>, root: R, event: Any): Transition<R, G>
 
     /**
      * The default implementation of [TransitionFunction]
@@ -30,20 +32,20 @@ fun interface TransitionFunction<R : TypeSafeBroker.Key<*>, G : Any> {
          * @see TransitionFunction.onEvent
          */
         fun Scope<R, G>.onEvent(
-            states: List<TypeSafeBroker.Key<*>>,
+            contexts: List<Context<*, *>>,
             root: R,
             event: Any
         ): Transition<R, G>
 
         override fun onEvent(
-            states: List<TypeSafeBroker.Key<*>>,
+            contexts: List<Context<*, *>>,
             root: R,
             event: Any
         ): Transition<R, G> {
             val scope = object : Scope<R, G> {
                 override val stateToEffect = TypeSafeBroker()
             }
-            return scope.onEvent(states, root, event)
+            return scope.onEvent(contexts, root, event)
         }
 
         /**
