@@ -6,6 +6,7 @@ import com.buginmyhead.tools.kotlin.graph.Tree
 import com.buginmyhead.tools.kotlin.graph.Tree.Companion.root
 import com.buginmyhead.tools.kotlin.graph.Tree.Companion.toTree
 import com.buginmyhead.tools.kotlin.statemachine.TypeSafeBroker.Companion.plusAssign
+import kotlin.reflect.KProperty0
 
 /**
  * A platform-agnostic state machine framework with the following features:
@@ -135,6 +136,7 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
     fun obtainContext() = Context(
         this,
         null,
+        Context.RootPath,
         state,
     )
 
@@ -150,8 +152,9 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
      * @param L The type of the local side effect mapped by [S].
      */
     data class Context<S : TypeSafeBroker.Key<L>, L : Any>(
-        private val stateMachine: StateMachine<*, *, *>,
+        val stateMachine: StateMachine<*, *, *>,
         private val parent: Context<*, *>?,
+        val path: Path,
         val state: S
     ) {
 
@@ -167,23 +170,78 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
                 event,
             )
 
-        @Suppress("UNCHECKED_CAST")
         fun pollEffect(): L? = stateMachine.pollEffect(state)
 
         /**
-         * Creates a new [Context] with the given nested [state],
-         *  reusing the same [pushEvent] and [pollEffect] delegates.
+         * Creates a new [Context] with a nested state from a property of the current [state].
          *
          * @param T The type of the [state].
          * @param M The type of the local side effect mapped by [T].
          */
-        fun <T : TypeSafeBroker.Key<M>, M : Any> with(
-            state: T
-        ) = Context(
+        inline fun <T : TypeSafeBroker.Key<M>, M : Any> digIntoField(
+            getProperty: (state: S) -> KProperty0<T?>
+        ): Context<T, M>? = Context(
             stateMachine,
             this,
-            state
+            FieldPath(getProperty(state)),
+            getProperty(state).get() ?: return null
         )
+
+        /**
+         * Creates a new [Context] with a nested state from a [Iterable] property
+         *  of the current [state].
+         *
+         * @param T The type of the [state].
+         * @param M The type of the local side effect mapped by [T].
+         */
+        inline fun <T : TypeSafeBroker.Key<M>, M : Any> digIntoIterable(
+            getProperty: (state: S) -> KProperty0<Iterable<T>>
+        ): List<Context<T, M>> {
+            val property = getProperty(state)
+
+            return property.get().mapIndexed { index, nestedState ->
+                Context(
+                    stateMachine,
+                    this,
+                    IndexPath(property, index),
+                    nestedState
+                )
+            }
+        }
+
+        /**
+         * Creates a new [Context] with a nested state from a [Map] property of the current [state].
+         *
+         * @param T The type of the [state].
+         * @param M The type of the local side effect mapped by [T].
+         */
+        inline fun <K, T : TypeSafeBroker.Key<M>, M : Any> digIntoMap(
+            getProperty: (state: S) -> KProperty0<Map<K, T>>
+        ): Map<K, Context<T, M>> {
+            val property = getProperty(state)
+
+            return property.get().mapValues { (key, nestedState) ->
+                Context(
+                    stateMachine,
+                    this,
+                    IndexPath(property, key),
+                    nestedState
+                )
+            }
+        }
+
+        sealed interface Path
+
+        data object RootPath : Path
+
+        data class FieldPath(
+            val property: KProperty0<*>
+        ) : Path
+
+        data class IndexPath(
+            val property: KProperty0<*>,
+            val index: Any?
+        ) : Path
 
     }
 

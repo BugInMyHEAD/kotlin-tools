@@ -160,7 +160,7 @@ internal class StateMachineTest : FreeSpec({
         }
         val machine = StateMachine(a, transitionFunction)
 
-        machine.obtainContext().with(b).with(c).pushEvent(13)
+        machine.obtainContext().digIntoField { it::child }!!.digIntoField { it::child }!!.pushEvent(13)
 
         statesCaptured shouldBe listOf(c, b, a)
     }
@@ -189,7 +189,7 @@ internal class StateMachineTest : FreeSpec({
         val machine = StateMachine(a, transitionFunction)
 
         val ctxA = machine.obtainContext()
-        val ctxB = ctxA.with(b)
+        val ctxB = ctxA.digIntoField { it::child }!!
 
         ctxB.state shouldBe b
         ctxB.pushEvent(13)
@@ -205,8 +205,10 @@ internal class StateMachineTest : FreeSpec({
         }
         val machine = StateMachine(a, transitionFunction)
 
+        val wrongState = State(child = State())
+
         shouldThrow<IllegalArgumentException> {
-            machine.obtainContext().with(State())
+            machine.obtainContext().digIntoField { wrongState::child }
         }
     }
 
@@ -234,11 +236,64 @@ internal class StateMachineTest : FreeSpec({
         val otherContext = otherMachine.obtainContext()
         context shouldNotBe otherContext
     }
+
+    "Context digIntoIterable creates contexts with IndexPath and delegates" {
+        val b = State()
+        val c = State()
+        val a = State(children = listOf(b, c))
+        val transitionFunction = TransitionFunction.WithScope<State, Unit> { states, root, event ->
+            stateToEffect[states.first() as State] = event as Int
+            transit(root, Unit)
+        }
+        val machine = StateMachine(a, transitionFunction)
+
+        val ctxA = machine.obtainContext()
+        val childContexts = ctxA.digIntoIterable { it::children }
+
+        childContexts.size shouldBe 2
+        childContexts[0].state shouldBe b
+        childContexts[0].path shouldBe StateMachine.Context.IndexPath(a::children, 0)
+        childContexts[1].state shouldBe c
+        childContexts[1].path shouldBe StateMachine.Context.IndexPath(a::children, 1)
+
+        childContexts[0].pushEvent(13)
+        childContexts[0].pollEffect() shouldBe 13
+        childContexts[0].pollEffect() shouldBe null
+    }
+
+    "Context digIntoMap creates contexts with IndexPath and delegates" {
+        val b = State()
+        val c = State()
+        val a = State(childrenMap = mapOf(13 to b, 17 to c))
+        val transitionFunction = TransitionFunction.WithScope<State, Unit> { states, root, event ->
+            stateToEffect[states.first() as State] = event as Int
+            transit(root, Unit)
+        }
+        val machine = StateMachine(
+            a,
+            transitionFunction,
+            nestedStatesAt = { (it as State).childrenMap.values },
+        )
+
+        val ctxA = machine.obtainContext()
+        val childContexts = ctxA.digIntoMap { it::childrenMap }
+
+        childContexts.size shouldBe 2
+        childContexts[13]!!.state shouldBe b
+        childContexts[13]!!.path shouldBe StateMachine.Context.IndexPath(a::childrenMap, 13)
+        childContexts[17]!!.state shouldBe c
+        childContexts[17]!!.path shouldBe StateMachine.Context.IndexPath(a::childrenMap, 17)
+
+        childContexts[13]!!.pushEvent(19)
+        childContexts[13]!!.pollEffect() shouldBe 19
+        childContexts[13]!!.pollEffect() shouldBe null
+    }
 }) {
 
     class State(
         val child: State? = null,
-        val children: Collection<State> = emptyList()
+        val children: Collection<State> = emptyList(),
+        val childrenMap: Map<Int, State> = emptyMap(),
     ) : TypeSafeBroker.Key<Int>
 
 }
