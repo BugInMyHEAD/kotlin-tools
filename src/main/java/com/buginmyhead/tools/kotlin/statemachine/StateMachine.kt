@@ -23,14 +23,14 @@ import kotlin.reflect.KProperty0
  *   See [pushEvent] passes the hierarchical substate chain to [TransitionFunction.onEvent].
  * ##### Side effect delivery
  * - Each transition can produce side effects.
- * - On each effect is consumed, it is removed from the internal broker. See [pollEffect].
+ * - On each effect is consumed, it is removed from the internal broker. See [pollLocalEffect].
  * ###### Global side effect
  * - Only one is created on each transition.
  * - Independent of any state.
  * - It is designed for one-time events that are not tied to a specific state,
  *   such as showing a toast/snackbar, navigating to another screen, or logging an analytics event.
  * ###### Local side effect
- * - Mapped by each substate via [stateToEffect].
+ * - Mapped by each substate via [localEffects].
  * - It is designed for state-specific side effects,
  *   such as showing a tooltip for a specific button, or triggering a local animation.
  *
@@ -42,7 +42,7 @@ import kotlin.reflect.KProperty0
  *   For multiple effects, consider using a queue or list as the effect type.
  * - **State observation**: Wrapping [state] with a reactive primitive
  *   (e.g., `StateFlow`, `LiveData`, Compose `State`) after each [pushEvent].
- * - **Thread safety**: Confining all [pushEvent] and [pollEffect] calls
+ * - **Thread safety**: Confining all [pushEvent] and [pollLocalEffect] calls
  *   to a single thread (e.g., main thread), or using a `Mutex`.
  * - **State persistence**: Saving [state] to a persistence mechanism
  *   (e.g., `SavedStateHandle`) and restoring it via [initialState].
@@ -86,20 +86,20 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
 
     private var globalEffect: G? = null
 
-    private var stateToEffect = TypeSafeBroker()
+    private var localEffects = TypeSafeBroker()
 
     /**
      * Pushes an [event] from [contexts] to the state machine.
      *
      * Effects produced by this transition are accumulated into the internal broker
      *  via [TypeSafeBroker.plusAssign]. If the same [TypeSafeBroker.Key] produces an effect
-     *  in two consecutive [pushEvent] calls before [pollEffect] is called,
+     *  in two consecutive [pushEvent] calls before [pollLocalEffect] is called,
      *  the earlier effect is overwritten by the later one.
      *
-     * @param contexts Context nodes from the event sender to the root state. Every context's state must exist
-     *  in the current [stateTree].
-     * @param event The event to push to the [transitionFunction].
      * @throws IllegalArgumentException if a context's state is not in the current [stateTree].
+     *
+     * @param contexts Context nodes from the event sender to the root state.
+     * @param event The event to push to the [transitionFunction].
      */
     fun pushEvent(contexts: List<Context<*, *>>, event: Any) {
         require(contexts.all { it.state in stateTree.nodes }) {
@@ -110,7 +110,7 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
 
         state = transition.state
         globalEffect = transition.globalEffect
-        stateToEffect += transition.stateToEffect
+        localEffects += transition.stateToEffect
     }
 
     /**
@@ -123,11 +123,11 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
      * Removes and returns the local side effect associated with the [receiver] state,
      *  or `null` if no effect exists for it.
      */
-    fun <S : TypeSafeBroker.Key<L>, L : Any> pollEffect(receiver: S): L? =
-        stateToEffect.poll(receiver)
+    fun <S : TypeSafeBroker.Key<L>, L : Any> pollLocalEffect(receiver: S): L? =
+        localEffects.poll(receiver)
 
     /**
-     * Creates a [Context] that bundles the current [state] with [pushEvent] and [pollEffect].
+     * Creates a [Context] that bundles the current [state] with [pushEvent] and [pollLocalEffect].
      * Intended for reducing boilerplate when passing state and callbacks down a UI tree.
      *
      * The returned [Context] captures [state] at call time.
@@ -143,7 +143,7 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
     /**
      * A parameter object that bundles a [state] with [pushEvent] and [pollEffect] delegates.
      *
-     * Use [with] to navigate to a nested state's context
+     * Use [digIntoField], [digIntoIterable], [digIntoMap] to navigate to a nested state's context
      *  while reusing the same delegates.
      *
      * @throws IllegalArgumentException if [state] is not in the current [stateTree].
@@ -170,7 +170,7 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
                 event,
             )
 
-        fun pollEffect(): L? = stateMachine.pollEffect(state)
+        fun pollEffect(): L? = stateMachine.pollLocalEffect(state)
 
         /**
          * Creates a new [Context] with a nested state from a property of the current [state].

@@ -1,7 +1,5 @@
 package com.buginmyhead.tools.kotlin.statemachine
 
-import com.buginmyhead.tools.kotlin.statemachine.StateMachine.Context
-
 /**
  * A function that defines how the state machine transitions from one state to another
  *  in response to an event.
@@ -17,7 +15,7 @@ fun interface TransitionFunction<R : TypeSafeBroker.Key<*>, G : Any> {
      * @param contexts The list of contexts from the [event] sender context to the root context. It guarantees that
      *  the first element is the [event] sender context and the last element is the [root] context.
      */
-    fun onEvent(contexts: List<Context<*, *>>, root: R, event: Any): Transition<R, G>
+    fun onEvent(contexts: List<StateMachine.Context<*, *>>, root: R, event: Any): Transition<R, G>
 
     /**
      * The default implementation of [TransitionFunction]
@@ -26,24 +24,24 @@ fun interface TransitionFunction<R : TypeSafeBroker.Key<*>, G : Any> {
      * @param R The type of the root state.
      * @param G The type of the global side effect.
      */
-    fun interface WithScope<R : TypeSafeBroker.Key<*>, G : Any> : TransitionFunction<R, G> {
+    fun interface WithScope<R : TypeSafeBroker.Key<K>, K : Any, G : Any> : TransitionFunction<R, G> {
 
         /**
          * @see TransitionFunction.onEvent
          */
         fun Scope<R, G>.onEvent(
-            contexts: List<Context<*, *>>,
+            contexts: List<StateMachine.Context<*, *>>,
             root: R,
             event: Any
         ): Transition<R, G>
 
         override fun onEvent(
-            contexts: List<Context<*, *>>,
+            contexts: List<StateMachine.Context<*, *>>,
             root: R,
             event: Any
         ): Transition<R, G> {
             val scope = object : Scope<R, G> {
-                override val stateToEffect = TypeSafeBroker()
+                override val localEffects = TypeSafeBroker()
             }
             return scope.onEvent(contexts, root, event)
         }
@@ -54,7 +52,7 @@ fun interface TransitionFunction<R : TypeSafeBroker.Key<*>, G : Any> {
          */
         interface Scope<R : TypeSafeBroker.Key<*>, G : Any> {
 
-            val stateToEffect: TypeSafeBroker
+            val localEffects: TypeSafeBroker
 
             fun transit(
                 root: R,
@@ -62,7 +60,7 @@ fun interface TransitionFunction<R : TypeSafeBroker.Key<*>, G : Any> {
             ) = Transition(
                 root,
                 globalEffect,
-                stateToEffect
+                localEffects
             )
 
         }
