@@ -1,42 +1,81 @@
 package com.buginmyhead.tools.kotlin
 
+import com.buginmyhead.tools.kotlin.statemachine.StateMachine
+import com.buginmyhead.tools.kotlin.statemachine.TransitionFunction
 import com.buginmyhead.tools.kotlin.statemachine.TypeSafeBroker
-import com.buginmyhead.tools.kotlin.statemachine.collectionPropertyValues
-import com.buginmyhead.tools.kotlin.statemachine.fieldPropertyValues
-import com.buginmyhead.tools.kotlin.statemachine.mapPropertyValues
+import com.buginmyhead.tools.kotlin.statemachine.browseFields
+import com.buginmyhead.tools.kotlin.statemachine.browseIterables
+import com.buginmyhead.tools.kotlin.statemachine.browseMaps
 import io.kotest.core.spec.style.FreeSpec
-import io.kotest.matchers.collections.shouldContainAll
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.shouldBe
 
 internal class MemberPropertyBrowserTest : FreeSpec({
+    val child19 = Node(value = 19)
+    val child23 = Node(value = 23)
+    val child29 = Node(value = 29)
+    val child31 = Node(value = 31)
+    val childNode = Node(
+        value = 17,
+        children = listOf(child19, null, child23),
+        stringToChild = mapOf(
+            "twenty-nine" to child29,
+            "null" to null,
+            "thirty-one" to child31,
+        ),
+    )
     val root = Node(
         value = 13,
-        child = Node(
-            value = 17,
-            children = listOf(
-                Node(value = 19),
-                Node(value = 23),
-            ),
-            stringToChild = mapOf(
-                "twenty-nine" to Node(value = 29),
-                "thirty-one" to Node(value = 31),
-            )
-        )
+        child = childNode,
+        children = null,
+        stringToChild = null,
+    )
+    val stateMachine = StateMachine(
+        initialState = root,
+        transitionFunction = TransitionFunction.WithScope<Node, Unit, Unit> { _, state, _ ->
+            transit(state, Unit)
+        },
+    )
+    val rootContext = stateMachine.obtainContext()
+    val childContext = StateMachine.Context(
+        stateMachine = stateMachine,
+        path = StateMachine.Context.FieldPath(Node::child),
+        state = childNode,
     )
 
-    "fieldPropertyValues collects all values of field properties" {
-        root.fieldPropertyValues() shouldContainAll listOf(root.child)
-        root.child!!.fieldPropertyValues() shouldBe emptyList()
+    "browseFields collects contexts of non-null field properties" {
+        val rootFields = rootContext.browseFields()
+
+        rootFields.map { it.state to it.path } shouldContainExactlyInAnyOrder listOf(
+            childNode to StateMachine.Context.FieldPath(Node::child),
+        )
+        rootFields.forEach { it.stateMachine shouldBe stateMachine }
+        childContext.browseFields().shouldBeEmpty()
     }
 
-    "collectionPropertyValues collects all values of member properties" {
-        root.collectionPropertyValues() shouldBe emptyList()
-        root.child!!.collectionPropertyValues() shouldContainAll root.child.children
+    "browseIterables collects contexts of non-null iterable property elements" {
+        rootContext.browseIterables().shouldBeEmpty()
+
+        val childIterables = childContext.browseIterables()
+
+        childIterables.map { it.state to it.path } shouldContainExactlyInAnyOrder listOf(
+            child19 to StateMachine.Context.IndexPath(Node::children, 0),
+            child23 to StateMachine.Context.IndexPath(Node::children, 2),
+        )
+        childIterables.forEach { it.stateMachine shouldBe stateMachine }
     }
 
-    "mapPropertyValues collects all values of map member properties" {
-        root.mapPropertyValues() shouldBe emptyList()
-        root.child!!.mapPropertyValues() shouldContainAll root.child.stringToChild.values
+    "browseMaps collects contexts of non-null map property values" {
+        rootContext.browseMaps().shouldBeEmpty()
+
+        val childMaps = childContext.browseMaps()
+
+        childMaps.map { it.state to it.path } shouldContainExactlyInAnyOrder listOf(
+            child29 to StateMachine.Context.IndexPath(Node::stringToChild, "twenty-nine"),
+            child31 to StateMachine.Context.IndexPath(Node::stringToChild, "thirty-one"),
+        )
+        childMaps.forEach { it.stateMachine shouldBe stateMachine }
     }
 
 }) {
@@ -44,8 +83,8 @@ internal class MemberPropertyBrowserTest : FreeSpec({
     data class Node(
         val value: Int,
         val child: Node? = null,
-        val children: List<Node> = emptyList(),
-        val stringToChild: Map<String, Node> = emptyMap(),
+        val children: List<Node?>? = emptyList(),
+        val stringToChild: Map<String, Node?>? = emptyMap(),
     ) : TypeSafeBroker.Key<Unit>
 
 }

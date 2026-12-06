@@ -15,8 +15,20 @@ internal class StateMachineTest : FreeSpec({
         val machine = StateMachine(a, transitionFunction)
 
         machine.state shouldBe a
-        machine.pushEvent(listOf(machine.obtainContext()), "event")
+        machine.pushEvent(machine.obtainContext(), "event")
         machine.state shouldBe b
+    }
+
+    "pushEvent throws if sender is not in stateTree" {
+        val a = State()
+        val transitionFunction = TransitionFunction.WithScope<State, Int, Unit> { states, root, event ->
+            transit(root, Unit)
+        }
+        val machine = StateMachine(a, transitionFunction)
+
+        shouldThrow<IllegalArgumentException> {
+            machine.pushEvent(StateMachine.Context(machine, StateMachine.Context.RootPath, a), "event")
+        }
     }
 
     "default implementation browses all nested field states" {
@@ -34,7 +46,7 @@ internal class StateMachineTest : FreeSpec({
         val ctxB = ctxA.digIntoField { it::child }!!
         val ctxC = ctxB.digIntoField { it::child }!!
 
-        machine.pushEvent(listOf(ctxC, ctxB, ctxA), Any())
+        machine.pushEvent(ctxC, Any())
 
         contextsCaptured shouldBe listOf(ctxC, ctxB, ctxA)
     }
@@ -54,12 +66,12 @@ internal class StateMachineTest : FreeSpec({
         val ctxB = ctxA.digIntoIterable { it::children }.first()
         val ctxC = ctxB.digIntoIterable { it::children }.first()
 
-        machine.pushEvent(listOf(ctxC, ctxB, ctxA), Any())
+        machine.pushEvent(ctxC, Any())
 
         contextsCaptured shouldBe listOf(ctxC, ctxB, ctxA)
     }
 
-    "TransitionFunction onEvent receives the provided contexts" {
+    "TransitionFunction onEvent receives contexts from sender to root" {
         var contextsCaptured: List<StateMachine.Context<*, *>>? = null
 
         val c = State()
@@ -72,16 +84,9 @@ internal class StateMachineTest : FreeSpec({
         val machine = StateMachine(a, transitionFunction)
         val ctxA = machine.obtainContext()
         val ctxB = ctxA.digIntoField { it::child }!!
-        val ctxC = ctxB.digIntoIterable { it::children }.first()
 
-        machine.pushEvent(listOf(ctxC, ctxB, ctxA), "event")
-        contextsCaptured shouldBe listOf(ctxC, ctxB, ctxA)
-
-        machine.pushEvent(listOf(ctxB, ctxA), "event")
+        machine.pushEvent(ctxB, "event")
         contextsCaptured shouldBe listOf(ctxB, ctxA)
-
-        machine.pushEvent(listOf(ctxA), "event")
-        contextsCaptured shouldBe listOf(ctxA)
     }
 
     "TransitionFunction onEvent stores effect retrievable by pollLocalEffect and is removed after polling" {
@@ -89,29 +94,22 @@ internal class StateMachineTest : FreeSpec({
         val a = State(child = b)
         val transitionFunction = TransitionFunction.WithScope<State, Int, Int> { contexts, root, event ->
             contexts.forEach { context ->
-                localEffects[context.state as State] = event as Int
+                localEffects[a] = 17
+                localEffects[b] = 19
             }
-            transit(root, event as Int)
+            transit(root, 13)
         }
         val machine = StateMachine(a, transitionFunction)
         val ctxA = machine.obtainContext()
         val ctxB = ctxA.digIntoField { it::child }!!
 
-        machine.pushEvent(listOf(ctxB, ctxA), 13)
+        machine.pushEvent(ctxB, Any())
         machine.pollGlobalEffect() shouldBe 13
         machine.pollGlobalEffect() shouldBe null
-        machine.pollLocalEffect(b) shouldBe 13
-        machine.pollLocalEffect(b) shouldBe null
-        machine.pollLocalEffect(a) shouldBe 13
-        machine.pollLocalEffect(a) shouldBe null
-
-        machine.pushEvent(listOf(ctxA), 17)
-        machine.pollGlobalEffect() shouldBe 17
-        machine.pollGlobalEffect() shouldBe null
-        machine.pollLocalEffect(b) shouldBe null
-        machine.pollLocalEffect(b) shouldBe null
         machine.pollLocalEffect(a) shouldBe 17
         machine.pollLocalEffect(a) shouldBe null
+        machine.pollLocalEffect(b) shouldBe 19
+        machine.pollLocalEffect(b) shouldBe null
     }
 
     "obtainContext creates context with current state and delegates" {
@@ -124,7 +122,6 @@ internal class StateMachineTest : FreeSpec({
         val machine = StateMachine(a, transitionFunction)
         val context = machine.obtainContext()
 
-        context shouldBe machine.obtainContext()
         context.pushEvent(13)
         context.pollEffect() shouldBe 13
         context.pollEffect() shouldBe null
@@ -174,10 +171,11 @@ internal class StateMachineTest : FreeSpec({
         }
         val machine = StateMachine(state, transitionFunction)
         val ctx = machine.obtainContext()
+        machine.pushEvent(ctx, 13)
 
-        machine.pushEvent(listOf(ctx), 13)
-        ctx.pollEffect() shouldBe 13
-        ctx.pollEffect() shouldBe null
+        val newCtx = machine.obtainContext()
+        newCtx.pollEffect() shouldBe 13
+        newCtx.pollEffect() shouldBe null
     }
 
     "Context with creates new context with provided state and reuses delegates" {
@@ -190,36 +188,14 @@ internal class StateMachineTest : FreeSpec({
         val machine = StateMachine(a, transitionFunction)
         val ctxA = machine.obtainContext()
         val ctxB = ctxA.digIntoField { it::child }!!
-
-        ctxB.state shouldBe b
         ctxB.pushEvent(13)
-        ctxB.pollEffect() shouldBe 13
+
+        val newCtxA = machine.obtainContext()
+        val newCtxB = newCtxA.digIntoField { it::child }!!
+        newCtxB.state shouldBe b
+        newCtxB.pollEffect() shouldBe 13
 
         ctxA shouldNotBe ctxB
-    }
-
-    "Context equals and hashCode consider state" {
-        val state = State()
-        val transitionFunction = TransitionFunction.WithScope<State, Int, Unit> { contexts, root, event ->
-            transit(root, Unit)
-        }
-        val machine = StateMachine(state, transitionFunction)
-        val context = machine.obtainContext()
-
-        context shouldBe context
-        context.hashCode() shouldBe context.hashCode()
-        context shouldNotBe null
-        context shouldNotBe Any()
-
-        val sameContext = machine.obtainContext()
-
-        context shouldBe sameContext
-        context.hashCode() shouldBe sameContext.hashCode()
-
-        val otherState = State()
-        val otherMachine = StateMachine(otherState, transitionFunction)
-        val otherContext = otherMachine.obtainContext()
-        context shouldNotBe otherContext
     }
 
     "Context digIntoIterable creates contexts with IndexPath and delegates" {
@@ -236,9 +212,9 @@ internal class StateMachineTest : FreeSpec({
 
         childContexts.size shouldBe 2
         childContexts[0].state shouldBe b
-        childContexts[0].path shouldBe StateMachine.Context.IndexPath(a::children, 0)
+        childContexts[0].path shouldBe StateMachine.Context.IndexPath(State::children, 0)
         childContexts[1].state shouldBe c
-        childContexts[1].path shouldBe StateMachine.Context.IndexPath(a::children, 1)
+        childContexts[1].path shouldBe StateMachine.Context.IndexPath(State::children, 1)
 
         childContexts[0].pushEvent(13)
         childContexts[0].pollEffect() shouldBe 13
@@ -253,26 +229,22 @@ internal class StateMachineTest : FreeSpec({
             localEffects[contexts.first().state as State] = event as Int
             transit(root, Unit)
         }
-        val machine = StateMachine(
-            a,
-            transitionFunction,
-            nestedStatesAt = { (it as State).childrenMap.values },
-        )
+        val machine = StateMachine(a, transitionFunction)
         val ctxA = machine.obtainContext()
         val childContexts = ctxA.digIntoMap { it::childrenMap }
 
         childContexts.size shouldBe 2
         childContexts[13]!!.state shouldBe b
-        childContexts[13]!!.path shouldBe StateMachine.Context.IndexPath(a::childrenMap, 13)
+        childContexts[13]!!.path shouldBe StateMachine.Context.IndexPath(State::childrenMap, 13)
         childContexts[17]!!.state shouldBe c
-        childContexts[17]!!.path shouldBe StateMachine.Context.IndexPath(a::childrenMap, 17)
+        childContexts[17]!!.path shouldBe StateMachine.Context.IndexPath(State::childrenMap, 17)
 
         childContexts[13]!!.pushEvent(19)
         childContexts[13]!!.pollEffect() shouldBe 19
         childContexts[13]!!.pollEffect() shouldBe null
     }
 
-    "pushEvent throws IllegalArgumentException if a context state is not in stateTree" {
+    "pushEvent throws IllegalArgumentException if a context is not in stateTree" {
         val b = State()
         val a = State()
         val transitionFunction = TransitionFunction.WithScope<State, Int, Unit> { contexts, root, event ->
@@ -284,20 +256,7 @@ internal class StateMachineTest : FreeSpec({
         staleContext.pushEvent("event")
 
         shouldThrow<IllegalArgumentException> {
-            machine.pushEvent(listOf(staleContext), "event")
-        }
-    }
-
-    "Context throws IllegalArgumentException if state is not in stateTree" {
-        val a = State()
-        val transitionFunction = TransitionFunction.WithScope<State, Int, Unit> { contexts, root, event ->
-            transit(root, Unit)
-        }
-        val machine = StateMachine(a, transitionFunction)
-        val wrongState = State(child = State())
-
-        shouldThrow<IllegalArgumentException> {
-            machine.obtainContext().digIntoField { wrongState::child }
+            machine.pushEvent(staleContext, "event")
         }
     }
 }) {

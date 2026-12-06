@@ -7,27 +7,53 @@ import kotlin.reflect.full.isSubclassOf
 import kotlin.reflect.full.memberProperties
 import kotlin.reflect.jvm.jvmErasure
 
-@Suppress("UNCHECKED_CAST")
-fun TypeSafeBroker.Key<*>.fieldPropertyValues(): Collection<TypeSafeBroker.Key<*>> =
-    this::class.memberProperties
+fun StateMachine.Context<*, *>.browseFields(): Collection<StateMachine.Context<*, *>> =
+    state::class.memberProperties
         .filter { it.returnType.jvmErasure.isSubclassOf(TypeSafeBroker.Key::class) }
-        .mapNotNull { (it as KProperty1<TypeSafeBroker.Key<*>, TypeSafeBroker.Key<*>?>).get(this) }
+        .filterIsInstance<KProperty1<Any, TypeSafeBroker.Key<*>?>>()
+        .mapNotNull { property -> property.get(state)?.let { nestedState -> property to nestedState } }
+        .map { (property, nestedState) ->
+            StateMachine.Context(
+                stateMachine,
+                StateMachine.Context.FieldPath(property),
+                nestedState
+            )
+        }
 
-@Suppress("UNCHECKED_CAST")
-fun TypeSafeBroker.Key<*>.collectionPropertyValues(): Collection<TypeSafeBroker.Key<*>> =
-    this::class.memberProperties
+fun StateMachine.Context<*, *>.browseIterables(): Collection<StateMachine.Context<*, *>> =
+    state::class.memberProperties
         .filter {
-            it.returnType.jvmErasure.isSubclassOf(Collection::class)
+            it.returnType.jvmErasure.isSubclassOf(Iterable::class)
                     && it.returnType.arguments[0].type?.jvmErasure?.isSubclassOf(TypeSafeBroker.Key::class) == true
         }
-        .flatMap { (it as KProperty1<TypeSafeBroker.Key<*>, Collection<TypeSafeBroker.Key<*>>>).get(this) }
+        .filterIsInstance<KProperty1<Any, Iterable<TypeSafeBroker.Key<*>?>?>>()
+        .mapNotNull { property -> property.get(state)?.let { list -> property to list } }
+        .flatMap { (property, list) ->
+            list.mapIndexedNotNull { index, nestedState ->
+                nestedState ?: return@mapIndexedNotNull null
+                StateMachine.Context(
+                    stateMachine,
+                    StateMachine.Context.IndexPath(property, index),
+                    nestedState
+                )
+            }
+        }
 
-@Suppress("UNCHECKED_CAST")
-fun TypeSafeBroker.Key<*>.mapPropertyValues(): Collection<TypeSafeBroker.Key<*>> =
-    this::class.memberProperties
+fun StateMachine.Context<*, *>.browseMaps(): Collection<StateMachine.Context<*, *>> =
+    state::class.memberProperties
         .filter {
             it.returnType.jvmErasure.isSubclassOf(Map::class)
                     && it.returnType.arguments[1].type?.jvmErasure?.isSubclassOf(TypeSafeBroker.Key::class) == true
         }
-        .flatMap { (it as KProperty1<TypeSafeBroker.Key<*>, Map<in Any, TypeSafeBroker.Key<*>?>>).get(this).values }
-        .filterNotNull()
+        .filterIsInstance<KProperty1<Any, Map<*, TypeSafeBroker.Key<*>?>?>>()
+        .mapNotNull { property -> property.get(state)?.let { map -> property to map } }
+        .flatMap { (property, map) ->
+            map.mapNotNull { (key, nestedState) ->
+                nestedState ?: return@mapNotNull null
+                StateMachine.Context(
+                    stateMachine,
+                    StateMachine.Context.IndexPath(property, key),
+                    nestedState
+                )
+            }
+        }

@@ -3,10 +3,13 @@ package com.buginmyhead.tools.kotlin.statemachine
 import com.buginmyhead.tools.kotlin.graph.Graph.Companion.nodes
 import com.buginmyhead.tools.kotlin.graph.MutableGraph
 import com.buginmyhead.tools.kotlin.graph.Tree
+import com.buginmyhead.tools.kotlin.graph.Tree.Companion.ancestorsFrom
 import com.buginmyhead.tools.kotlin.graph.Tree.Companion.root
 import com.buginmyhead.tools.kotlin.graph.Tree.Companion.toTree
 import com.buginmyhead.tools.kotlin.statemachine.TypeSafeBroker.Companion.plusAssign
 import kotlin.reflect.KProperty0
+import kotlin.reflect.KProperty1
+import kotlin.reflect.full.memberProperties
 
 /**
  * A platform-agnostic state machine framework with the following features:
@@ -17,7 +20,7 @@ import kotlin.reflect.KProperty0
  * #### Core concepts
  * ##### Hierarchical state and event hoisting
  * - As a tree data structure has only one root and subtrees recursively on each node,
- *   a root state has substates recursively. See [stateTree].
+ *   a root state has substates recursively. See [contextTree].
  * - An event is hoisted.
  *   In other words, it is delivered from any substate to the root state in hierarchical order.
  *   See [pushEvent] passes the hierarchical substate chain to [TransitionFunction.onEvent].
@@ -54,29 +57,26 @@ import kotlin.reflect.KProperty0
  *  Can be a restored state from a persistence mechanism.
  * @param transitionFunction A pure function to determine the next state and effects
  *  when an event is pushed.
- * @param nestedStatesAt How to browse first-depth nested states of the [state].
- *  This is repetitively executed to build the [stateTree].
- *  You can consider using such as [fieldPropertyValues] and/or [collectionPropertyValues].
- *  The default implementation uses Kotlin reflection (`memberProperties`).
- *  To avoid the `kotlin-reflect` dependency,
- *  provide an explicit lambda that returns the nested states manually.
  */
 class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
     initialState: R,
-    private val transitionFunction: TransitionFunction<R, G>,
-    private val nestedStatesAt: (state: TypeSafeBroker.Key<*>) -> Iterable<TypeSafeBroker.Key<*>> =
-        { it.fieldPropertyValues() + it.collectionPropertyValues() },
+    private val transitionFunction: TransitionFunction<R, G>
 ) {
 
-    private lateinit var stateTree: Tree<TypeSafeBroker.Key<*>, Unit>
+    /**
+     * To find the path of states from the sender to the root state when an event is pushed.
+     */
+    private lateinit var contextTree: Tree<Context<*, *>, Unit>
 
     @Suppress("UNCHECKED_CAST")
     var state: R
-        get() = stateTree.root as R
+        get() = contextTree.root.state as R
         private set(value) {
-            stateTree =
+            contextTree =
                 MutableGraph
-                    .from(setOf(value), nestedStatesAt)
+                    .from<Context<*, *>>(setOf(Context(this, Context.RootPath, value))) { context ->
+                        context.browseFields() + context.browseIterables() + context.browseMaps()
+                    }
                     .toTree()
         }
 
@@ -89,25 +89,25 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
     private var localEffects = TypeSafeBroker()
 
     /**
-     * Pushes an [event] from [contexts] to the state machine.
+     * Pushes an [event] from the [sender] context to the state machine.
      *
      * Effects produced by this transition are accumulated into the internal broker
      *  via [TypeSafeBroker.plusAssign]. If the same [TypeSafeBroker.Key] produces an effect
      *  in two consecutive [pushEvent] calls before [pollLocalEffect] is called,
      *  the earlier effect is overwritten by the later one.
      *
-     * @throws IllegalArgumentException if a context's state is not in the current [stateTree].
+     * @throws IllegalArgumentException if a context's state is not in the current [contextTree].
      *
-     * @param contexts Context nodes from the event sender to the root state.
+     * @param sender A context that must exist in the current [contextTree].
      * @param event The event to push to the [transitionFunction].
      */
-    fun pushEvent(contexts: List<Context<*, *>>, event: Any) {
-        require(contexts.all { it.state in stateTree.nodes }) {
-            "A [contexts] state does not exist in the current [stateTree].\n[contexts]: $contexts"
+    fun pushEvent(sender: Context<*, *>, event: Any) {
+        require(sender in contextTree.nodes) {
+            "The [sender] context does not exist in the current [contextTree].\n[sender]: $sender"
         }
 
-        val transition = transitionFunction.onEvent(contexts, state, event)
-
+        val transition =
+            transitionFunction.onEvent(contextTree.ancestorsFrom(sender).toList(), state, event)
         state = transition.state
         globalEffect = transition.globalEffect
         localEffects += transition.stateToEffect
@@ -133,12 +133,8 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
      * The returned [Context] captures [state] at call time.
      * It is designed to have the same life as [state].
      */
-    fun obtainContext() = Context(
-        this,
-        null,
-        Context.RootPath,
-        state,
-    )
+    @Suppress("UNCHECKED_CAST")
+    fun obtainContext() = contextTree.root as Context<R, K>
 
     /**
      * A parameter object that bundles a [state] with [pushEvent] and [pollEffect] delegates.
@@ -146,29 +142,18 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
      * Use [digIntoField], [digIntoIterable], [digIntoMap] to navigate to a nested state's context
      *  while reusing the same delegates.
      *
-     * @throws IllegalArgumentException if [state] is not in the current [stateTree].
+     * @throws IllegalArgumentException if [state] is not in the current [contextTree].
      *
      * @param S The type of the [state].
      * @param L The type of the local side effect mapped by [S].
      */
-    data class Context<S : TypeSafeBroker.Key<L>, L : Any>(
+    class Context<S : TypeSafeBroker.Key<L>, L : Any>(
         val stateMachine: StateMachine<*, *, *>,
-        private val parent: Context<*, *>?,
         val path: Path,
         val state: S
     ) {
 
-        init {
-            require(state in stateMachine.stateTree.nodes) {
-                "[state] does not exist in the current [stateTree].\n[state]: $state"
-            }
-        }
-
-        fun pushEvent(event: Any) =
-            stateMachine.pushEvent(
-                generateSequence(this, Context<*, *>::parent).toList(),
-                event,
-            )
+        fun pushEvent(event: Any) = stateMachine.pushEvent(this, event)
 
         fun pollEffect(): L? = stateMachine.pollLocalEffect(state)
 
@@ -180,12 +165,36 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
          */
         inline fun <T : TypeSafeBroker.Key<M>, M : Any> digIntoField(
             getProperty: (state: S) -> KProperty0<T?>
-        ): Context<T, M>? = Context(
-            stateMachine,
-            this,
-            FieldPath(getProperty(state)),
-            getProperty(state).get() ?: return null
-        )
+        ): Context<T, M>? =
+            digIntoField(getProperty(state))
+
+        /**
+         * Creates a new [Context] with a nested state from a property of the current [state].
+         *
+         * @param T The type of the [state].
+         * @param M The type of the local side effect mapped by [T].
+         */
+        @Suppress("UNCHECKED_CAST")
+        fun <T : TypeSafeBroker.Key<M>, M : Any> digIntoField(
+            property: KProperty0<T?>
+        ): Context<T, M>? =
+            digIntoField(
+                state::class.memberProperties
+                    .find { it.name == property.name } as KProperty1<S, T?>
+            )
+
+        /**
+         * Creates a new [Context] with a nested state from a property of the current [state].
+         *
+         * @param T The type of the [state].
+         * @param M The type of the local side effect mapped by [T].
+         */
+        @Suppress("UNCHECKED_CAST")
+        fun <T : TypeSafeBroker.Key<M>, M : Any> digIntoField(
+            property: KProperty1<S, T?>
+        ): Context<T, M>? =
+            stateMachine.contextTree.outs.getValue(this)
+                .find { it.path is FieldPath && it.path.property == property } as? Context<T, M>
 
         /**
          * Creates a new [Context] with a nested state from a [Iterable] property
@@ -195,19 +204,40 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
          * @param M The type of the local side effect mapped by [T].
          */
         inline fun <T : TypeSafeBroker.Key<M>, M : Any> digIntoIterable(
-            getProperty: (state: S) -> KProperty0<Iterable<T>>
-        ): List<Context<T, M>> {
-            val property = getProperty(state)
+            getProperty: (state: S) -> KProperty0<Iterable<T?>?>
+        ): List<Context<T, M>> =
+            digIntoIterable(getProperty(state))
 
-            return property.get().mapIndexed { index, nestedState ->
-                Context(
-                    stateMachine,
-                    this,
-                    IndexPath(property, index),
-                    nestedState
-                )
-            }
-        }
+        /**
+         * Creates a new [Context] with a nested state from a [Iterable] property
+         *  of the current [state].
+         *
+         * @param T The type of the [state].
+         * @param M The type of the local side effect mapped by [T].
+         */
+        @Suppress("UNCHECKED_CAST")
+        fun <T : TypeSafeBroker.Key<M>, M : Any> digIntoIterable(
+            property: KProperty0<Iterable<T?>?>
+        ): List<Context<T, M>> =
+            digIntoIterable(
+                state::class.memberProperties
+                    .find { it.name == property.name } as KProperty1<S, Iterable<T?>?>
+            )
+
+        /**
+         * Creates a new [Context] with a nested state from a [Iterable] property
+         *  of the current [state].
+         *
+         * @param T The type of the [state].
+         * @param M The type of the local side effect mapped by [T].
+         */
+        @Suppress("UNCHECKED_CAST")
+        fun <T : TypeSafeBroker.Key<M>, M : Any> digIntoIterable(
+            property: KProperty1<S, Iterable<T?>?>
+        ): List<Context<T, M>> =
+            stateMachine.contextTree.outs.getValue(this)
+                .filter { it.path is IndexPath && it.path.property == property }
+                .sortedBy { (it.path as IndexPath).index as Int } as List<Context<T, M>>
 
         /**
          * Creates a new [Context] with a nested state from a [Map] property of the current [state].
@@ -216,30 +246,49 @@ class StateMachine<R : TypeSafeBroker.Key<K>, K : Any, G : Any>(
          * @param M The type of the local side effect mapped by [T].
          */
         inline fun <K, T : TypeSafeBroker.Key<M>, M : Any> digIntoMap(
-            getProperty: (state: S) -> KProperty0<Map<K, T>>
-        ): Map<K, Context<T, M>> {
-            val property = getProperty(state)
+            getProperty: (state: S) -> KProperty0<Map<K, T?>?>
+        ): Map<K, Context<T, M>> =
+            digIntoMap(getProperty(state))
 
-            return property.get().mapValues { (key, nestedState) ->
-                Context(
-                    stateMachine,
-                    this,
-                    IndexPath(property, key),
-                    nestedState
-                )
-            }
-        }
+        /**
+         * Creates a new [Context] with a nested state from a [Map] property of the current [state].
+         *
+         * @param T The type of the [state].
+         * @param M The type of the local side effect mapped by [T].
+         */
+        @Suppress("UNCHECKED_CAST")
+        fun <K, T : TypeSafeBroker.Key<M>, M : Any> digIntoMap(
+            property: KProperty0<Map<K, T?>?>
+        ): Map<K, Context<T, M>> =
+            digIntoMap(
+                state::class.memberProperties
+                    .find { it.name == property.name } as KProperty1<S, Map<K, T?>?>
+            )
+
+        /**
+         * Creates a new [Context] with a nested state from a [Map] property of the current [state].
+         *
+         * @param T The type of the [state].
+         * @param M The type of the local side effect mapped by [T].
+         */
+        @Suppress("UNCHECKED_CAST")
+        fun <K, T : TypeSafeBroker.Key<M>, M : Any> digIntoMap(
+            property: KProperty1<S, Map<K, T?>?>
+        ): Map<K, Context<T, M>> =
+            stateMachine.contextTree.outs.getValue(this)
+                .filter { it.path is IndexPath && it.path.property == property }
+                .associateBy { (it.path as IndexPath).index } as Map<K, Context<T, M>>
 
         sealed interface Path
 
         data object RootPath : Path
 
         data class FieldPath(
-            val property: KProperty0<*>
+            val property: KProperty1<*, *>
         ) : Path
 
         data class IndexPath(
-            val property: KProperty0<*>,
+            val property: KProperty1<*, *>,
             val index: Any?
         ) : Path
 
